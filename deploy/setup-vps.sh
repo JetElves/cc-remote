@@ -343,6 +343,10 @@ fi
 "$NEW_RELEASE_DIR/.venv/bin/python" -I -B "$NEW_RELEASE_DIR/deploy/slim_release.py" trim "$NEW_RELEASE_DIR"
 chown -R root:ccremote "$NEW_RELEASE_DIR"
 harden_release_permissions "$NEW_RELEASE_DIR"
+if [ -n "$PREVIOUS_RELEASE" ]; then
+  "$NEW_RELEASE_DIR/.venv/bin/python" -I -B "$NEW_RELEASE_DIR/deploy/slim_release.py" \
+    share "$NEW_RELEASE_DIR" "$PREVIOUS_RELEASE"
+fi
 chown -R root:ccremote "$RUNTIMES_DIR"
 harden_release_permissions "$RUNTIMES_DIR"
 

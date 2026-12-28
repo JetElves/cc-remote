@@ -3,6 +3,7 @@
 Installers run this with the new release's own interpreter:
 
   slim_release.py trim RELEASE                   before permissions are sealed
+  slim_release.py share RELEASE PREVIOUS         after permissions are sealed
 
 ``trim`` drops the Claude Code binary bundled inside claude-agent-sdk (the
 Wrapper always drives the user's own CLI), stores playwright's Node.js
@@ -10,11 +11,16 @@ compressed behind a launcher, and precompiles bytecode, so services started
 with ``-B`` do not recompile every module into memory on each start. On Linux it
 also removes the shared libpython that the private, static interpreter and its
 manylinux wheels never link. No feature depends on anything removed.
+
+``share`` hard-links files that are identical to the rollback release, so the
+two retained releases do not each pay for them. Both steps only save space: a
+failure to share a file leaves the ordinary copy in place.
 """
 from __future__ import annotations
 
 import compileall
 import contextlib
+import filecmp
 import gzip
 import hashlib
 import os
@@ -47,7 +53,10 @@ exec "$node" "$@"
 # The managed interpreter is statically linked and manylinux wheels may not link
 # libpython, so only programs embedding Python would load it.
 _UNUSED_RUNTIME = ("lib/libpython3*.so*",)
+_SHARED_TREES = ("bin", ".venv")
 _SHARE_MIN_BYTES = 64 * 1024
+# A link takes the older file's mtime, which would invalidate fresh bytecode.
+_UNSHARED_SUFFIXES = frozenset({".py", ".pyc"})
 
 
 def prune_bundled_cli(release: Path) -> int:
@@ -130,6 +139,43 @@ def precompile(release: Path, runtime: Path | None = None) -> None:
             _compile(library)
 
 
+def share_identical_files(release: Path, previous: Path) -> int:
+    """Hard-link unchanged files to the previous release; return bytes saved.
+
+    Linux only: retention identifies files in use by path, and macOS lsof may
+    report another of a hard-linked file's names.
+    """
+    if not sys.platform.startswith("linux") or release.resolve() == previous.resolve():
+        return 0
+    saved = 0
+    for name in _SHARED_TREES:
+        for root, _directories, files in os.walk(release / name):
+            for filename in files:
+                path = Path(root) / filename
+                if path.suffix in _UNSHARED_SUFFIXES:
+                    continue
+                saved += _share(path, previous / path.relative_to(release))
+    return saved
+
+
+def _share(path: Path, older: Path) -> int:
+    temporary = path.with_name(f".{path.name}.share")
+    try:
+        new, old = path.lstat(), older.lstat()
+        if (not stat.S_ISREG(new.st_mode) or new.st_size < _SHARE_MIN_BYTES
+                or new.st_ino == old.st_ino or older.resolve() != older
+                or (new.st_dev, new.st_size, new.st_mode, new.st_uid, new.st_gid)
+                != (old.st_dev, old.st_size, old.st_mode, old.st_uid, old.st_gid)
+                or not filecmp.cmp(path, older, shallow=False)):
+            return 0
+        os.link(older, temporary)
+        os.replace(temporary, path)
+        return new.st_size
+    except OSError:
+        temporary.unlink(missing_ok=True)
+        return 0
+
+
 def main(arguments: list[str]) -> int:
     if len(arguments) == 2 and arguments[0] == "trim":
         release = Path(arguments[1]).resolve(strict=True)
@@ -140,7 +186,13 @@ def main(arguments: list[str]) -> int:
         precompile(release, runtime)
         print(f"==> removed {freed // 1_000_000} MB of unused files")
         return 0
-    print("usage: slim_release.py trim RELEASE", file=sys.stderr)
+    if len(arguments) == 3 and arguments[0] == "share":
+        release = Path(arguments[1]).resolve(strict=True)
+        previous = Path(arguments[2]).resolve(strict=True)
+        saved = share_identical_files(release, previous)
+        print(f"==> shared {saved // 1_000_000} MB with the previous release")
+        return 0
+    print("usage: slim_release.py trim RELEASE | share RELEASE PREVIOUS", file=sys.stderr)
     return 2
 
 

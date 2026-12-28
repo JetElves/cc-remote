@@ -618,6 +618,9 @@ PY
     find "$stage" -type d -exec chmod go-w {} +
     find "$stage" -type f -exec chmod go-w {} +
   fi
+  if [ -n "$previous" ]; then
+    "$stage/.venv/bin/python" -I -B "$stage/deploy/slim_release.py" share "$stage" "$previous"
+  fi
   mv "$stage" "$target"
   stage=""
 fi

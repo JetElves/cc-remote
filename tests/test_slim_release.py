@@ -103,3 +103,21 @@ def test_a_runtime_this_user_cannot_write_is_left_alone(tmp_path, monkeypatch):
 
     monkeypatch.setattr(slim.os, "access", lambda path, mode: False)
     assert slim.private_runtime(release, runtime) is None
+
+
+def test_share_links_identical_binaries_but_never_sources(tmp_path):
+    previous, release = _release(tmp_path / "old"), _release(tmp_path / "new")
+    changed = release / "bin/uv"
+    changed.write_bytes(b"v" * 100_000)
+    library = ".venv/lib/python3.13/site-packages/native.so"
+    source = ".venv/lib/python3.13/site-packages/claude_agent_sdk/__init__.py"
+
+    saved = _slim().share_identical_files(release, previous)
+
+    assert saved == 200_000  # the library and the bundled binary
+    assert os.path.samefile(release / library, previous / library)
+    assert not os.path.samefile(release / source, previous / source)
+    assert changed.read_bytes() == b"v" * 100_000
+    assert (previous / "bin/uv").read_bytes() == b"u" * 100_000
+    assert not list(release.rglob("*.share"))
+    assert _slim().share_identical_files(release, release) == 0
